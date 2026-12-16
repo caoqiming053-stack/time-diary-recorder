@@ -30,7 +30,7 @@ TRANSCRIBE_CHUNK_SEC = 30
 SILENCE_RATIO_MIN = 0.03
 
 # 长录音安全设计
-MAX_RECORD_SEGMENT_SEC = 2 * 3600   # 单段最长2小时：到点自动切下一段继续录（不中断、不丢），旧段自动入队转写
+MAX_RECORD_SEGMENT_SEC = 5 * 3600   # 单段最长5小时：到点自动切下一段继续录（不中断、不丢），旧段自动入队转写
 HEADER_PATCH_SEC = 30               # 每30秒把已写大小刷进 wav 头（断电/硬杀也能读）
 
 # 热键：F9 开始/停止（全局热键；注册失败则窗口内 F9 仍可用）
