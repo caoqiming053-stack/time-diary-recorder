@@ -4,6 +4,7 @@ venv/
 __pycache__/
 *.pyc
 *.pyo
+local_config.py
 
 # 本人录音与文字（隐私）
 data/

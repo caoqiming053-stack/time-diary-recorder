@@ -13,6 +13,11 @@ TEXT_DIR = os.path.join(DATA_DIR, "text")        # data/text/<日期>/HH-MM-SS[_
 BACKUP_DIR = os.path.join(DATA_DIR, "backup")    # 文字备份（防丢）
 EXPORT_DIR = os.path.join(BASE_DIR, "exports")
 
+# 文件转写（选本地音频文件 → txt）默认输出目录
+FILE_TEXT_DIR = os.path.join(DATA_DIR, "file_text")
+# ffmpeg 路径（转 mp3/m4a/flac 用；可选。留空自动找 PATH / 项目目录）
+FFMPEG_BIN = os.environ.get("FFMPEG_BIN", "")
+
 # 录音：默认麦克风，纯全录（不做 VAD，静音也写盘，不丢声音）
 SAMPLE_RATE = 16000
 CHANNELS = 1
@@ -38,3 +43,9 @@ HOTKEY_F9 = True
 
 # 不自动删除任何文件（先不考虑删除）
 AUTO_DELETE = False
+
+# 本机私有覆盖（可选，不进 git）：在 local_config.py 里写 FFMPEG_BIN / DEVICE 等
+try:
+    from local_config import *  # noqa: F401,F403
+except Exception:
+    pass

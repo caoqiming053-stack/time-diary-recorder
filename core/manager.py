@@ -21,7 +21,7 @@ from .transcriber import Transcriber
 
 
 class Manager:
-    def __init__(self, log_fn=None):
+    def __init__(self, log_fn=None, get_transcriber=None):
         self.q = queue.Queue()
         self.lock = threading.Lock()
         self.queued = set()
@@ -30,6 +30,7 @@ class Manager:
         self.errors = {}
         self.current = None
         self.tr = None
+        self.get_transcriber = get_transcriber
         self.model_error = ""
         self._thread = None
         self.log_fn = log_fn or (lambda s: print(s, flush=True))
@@ -64,7 +65,7 @@ class Manager:
 
     def _get_transcriber(self):
         if self.tr is None:
-            self.tr = Transcriber()
+            self.tr = self.get_transcriber() if self.get_transcriber else Transcriber()
         return self.tr
 
     def _load_part(self, part):

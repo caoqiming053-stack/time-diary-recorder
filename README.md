@@ -1,7 +1,8 @@
-# 时间日记录音机（time_audit31）
+# 时间日记录音机 3.2（time_audit31）
 
 > 半自动任务录音 + 本地转文字的 Windows 桌面小工具。
 > 按一次 F9 开始录一段，再按一次停止 → 自动转成纯文字；转写时还能继续录下一段。
+> 3.2 多一个**文件转写**入口：选任意本地音频文件（可多选）→ 选输出目录 → 转成 txt。
 > **全离线、纯本地、零 API、零大模型**。
 
 不是 24 小时全录黑匣子，是「按一次录一段」的工作学习记载工具：比如工作 45 分钟按一下停止，
@@ -19,7 +20,8 @@
 
 ## 功能
 
-- 桌面窗口（Tkinter，非网页）：任务名（可不填）/ 大按钮 / 计时器 / 表格 / 全文查看
+- 桌面窗口（Tkinter，非网页）：两个页签——「任务录音」「文件转写」
+- **文件转写入口**：选本地音频文件（可多选）→ 选输出目录 → 后台转成 txt；与录音共用同一引擎
 - **F9 全局热键**：任何窗口下都能开始 / 停止录音（`RegisterHotKey`，窗口内 F9 也可用）
 - **纯全录**：默认麦克风直接写 16kHz 单声道 WAV，不做 VAD、不判断静音，不丢声音
 - **本地转写**：SenseVoice ONNX（sherpa-onnx），纯 CPU 离线，30 秒分块、静音块跳过
@@ -64,6 +66,19 @@ python -m venv .venv
 5. 表格：日期 / 时间 / 任务名 / 时长 / 状态 / 预览；**双击一行看全文**。
 6. 工具栏：查看全文、改任务名、重新转写、刷新、打开音频文件夹。
 
+## 文件转写（选本地音频 → txt）
+
+1. 切到窗口上方「文件转写」页签。
+2. 点「选择文件…」：可多选 `wav / mp3 / m4a / flac / ogg`（非 wav 自动调用 ffmpeg 转 16k 单声道）。
+3. 「输出位置」默认 `data/file_text/`，可点「选择文件夹…」改到任意目录（比如 E 盘某个文件夹）。
+4. 点「开始转写」：逐个后台转写；表格显示 文件 / 状态（排队中 · 转写中 xx% · ✓ 已转写 · ○ 无声音 · ⚠ 失败）/ 输出位置。
+5. 双击某行看全文；点「打开输出文件夹」可直接打开结果目录。
+
+- 输出命名：`<原文件名>.txt`；同名已存在自动 `_1`、`_2`，**不覆盖**。
+- 与「任务录音」共用同一个本地 SenseVoice 引擎（模型只加载一次），文件转写**不影响正在进行的录音**。
+- 大文件同样按 30 秒块流式转写（内存恒定）、逐块落盘 `part.jsonl` 可续转。
+- 纯静音/噪声生成空 txt，状态显示 `○ 无声音`。
+
 ## 目录
 
 ```
@@ -72,12 +87,15 @@ time_audit31/
 ├─ config.py                   参数（采样率 / 模型路径 / 热键 / 长录音上限）
 ├─ selftest.py                 自测：录音 / 转写 / 并行 / 续转
 ├─ selftest_long.py            自测：自动分段 / 断电修复 / 未闭合文件可转
+├─ selftest_file.py            自测：文件转写（wav / mp3 / 重名后缀）
 ├─ 启动录音机.bat              Windows 一键启动（pythonw）
+├─ config.py / local_config.py 参数；local_config.py 为本机私有覆盖（可选，不进仓库）
 ├─ core/
 │  ├─ recorder.py              纯全录 + 长录音加固（刷头 / 自动分段 / 防睡眠）
 │  ├─ transcriber.py           SenseVoice 分块转写（自解析 PCM 头，可续转）
-│  ├─ manager.py               转写队列 / 进度 / 原子落盘 / 双备份 / 钩子
-│  ├─ ui.py                    Tkinter 窗口 + F9 全局热键
+│  ├─ manager.py               录音转写队列 / 进度 / 原子落盘 / 双备份 / 钩子
+│  ├─ file_job.py              文件转写队列（选文件→txt，ffmpeg 兼容 mp3 等）
+│  ├─ ui.py                    Tkinter 窗口（两个页签）+ F9 全局热键
 │  └─ paths.py                 路径 / 命名 / wav 头修复 / 时长
 ├─ hooks/on_text_ready.py      转写完成钩子（留空）
 ├─ models/sensevoice/          SenseVoice ONNX 模型（不提交，自行下载）
@@ -112,10 +130,11 @@ time_audit31/
 ```bash
 .venv\Scripts\python.exe selftest.py
 .venv\Scripts\python.exe selftest_long.py
+.venv\Scripts\python.exe selftest_file.py
 ```
 
-可选环境变量 `SELFTEST_WAV`：提供一段 ≥60 秒有声音频，自测会截取中间 60 秒做转写验证；
-不提供则用本次录音验证完整管线（部分检查标 SKIP）。
+可选环境变量 `SELFTEST_WAV`：提供一段 ≥60 秒有声音频，自测会截取中间片段做转写验证；
+不提供则用本次录音验证完整管线（部分检查标 SKIP）。`selftest_file.py` 额外验证 mp3 经 ffmpeg 转写。
 
 ## 参数（config.py）
 
@@ -129,8 +148,11 @@ time_audit31/
 | `MAX_RECORD_SEGMENT_SEC` | 18000 | 单段最长秒数（5 小时），到点自动续段
 | `HEADER_PATCH_SEC` | 30 | 刷新 WAV 头周期 |
 | `HOTKEY_F9` | True | 是否启用 F9 全局热键 |
+| `FILE_TEXT_DIR` | data/file_text | 文件转写默认输出目录 |
+| `FFMPEG_BIN` | 空 | ffmpeg 路径（转 mp3/m4a/flac 用；留空自动找 PATH / 项目目录） |
 
 模型路径：默认 `models/sensevoice/`，可用环境变量 `SENSEVOICE_DIR` 覆盖。
+本机私有配置：可新建 `local_config.py`（已被 `.gitignore` 排除）写 `FFMPEG_BIN`、`DEVICE` 等覆盖项。
 
 ## 钩子
 
@@ -142,6 +164,7 @@ time_audit31/
 - 仅 Windows（全局热键与防睡眠用了 Win32 API；其余逻辑跨平台）
 - 输出为纯文字，不做总结；任务卡未内置（只留钩子）
 - 模型文件不随仓库分发，需自行下载
+- 文件转写：16bit PCM wav 可直接转；mp3/m4a/flac/ogg 需要 ffmpeg（自动调用，或设 `FFMPEG_BIN`）
 - 转写速度取决于 CPU；低配机 45 分钟录音约 20 分钟转完
 - 暂不支持自动删除（“先不考虑删除”）
 

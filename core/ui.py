@@ -1,12 +1,10 @@
 # -*- coding: utf-8 -*-
-"""桌面外壳（Tkinter）：半自动任务录音机 + 本地转文字。
+"""桌面外壳（Tkinter）：任务录音 + 文件转写 + 本地转文字（3.2）。
 
-主窗口：
-  - 任务名（可不填）
-  - 大按钮 开始/停止录音（F9 全局热键）
-  - 计时器、状态（录音中 / 转写中 xx%）
-  - 表格：日期 / 时间 / 任务名 / 时长 / 状态 / 预览（双击看全文）
-  - 查看全文、改任务名、重新转写、打开文件夹
+两个页签（Notebook）：
+  【任务录音】任务名/大按钮/计时器/表格（日期/时间/任务名/时长/状态/预览）
+  【文件转写】选本地音频文件（可多选）→ 选输出目录 → 开始转写 → 状态表
+两个入口共用同一个本地 SenseVoice 引擎（同一把锁串行推理），互不影响录音。
 """
 import os
 import time
@@ -16,13 +14,28 @@ import threading
 import datetime
 
 import tkinter as tk
-from tkinter import ttk, messagebox, simpledialog, scrolledtext
+from tkinter import ttk, messagebox, simpledialog, scrolledtext, filedialog
 
 import config as cfg
 from .paths import (parse_name, wav_duration, txt_path_for, backup_path_for,
                     part_path_for, err_path_for, safe_name, repair_wav_header)
 from .recorder import Recorder
 from .manager import Manager
+from .file_job import FileJobManager
+
+_shared_tr = None
+_shared_tr_lock = threading.Lock()
+
+
+def get_shared_transcriber():
+    """全程序共用同一个本地转写引擎（模型只加载一次，省内存）。"""
+    global _shared_tr
+    if _shared_tr is None:
+        with _shared_tr_lock:
+            if _shared_tr is None:
+                from .transcriber import Transcriber
+                _shared_tr = Transcriber()
+    return _shared_tr
 
 
 class HotkeyListener(threading.Thread):
@@ -57,20 +70,26 @@ class HotkeyListener(threading.Thread):
 class App:
     def __init__(self):
         self.root = tk.Tk()
-        self.root.title("时间日记录音机 3.1 — 半自动任务录音 + 本地转文字")
-        self.root.geometry("1120x760")
-        self.root.minsize(920, 560)
+        self.root.title("时间日记录音机 3.2 — 任务录音 + 文件转写 + 本地转文字")
+        self.root.geometry("1180x780")
+        self.root.minsize(980, 600)
 
         self.actions = queue.Queue()
         self.recorder = Recorder(on_split=lambda path: self.actions.put(("split", path)))
-        self.manager = Manager(log_fn=self._log)
+        self.manager = Manager(log_fn=self._log, get_transcriber=get_shared_transcriber)
         self.manager.start()
+        self.file_mgr = FileJobManager(get_shared_transcriber, log_fn=self._log)
+        self.file_mgr.start()
 
         self.iid_to_wav = {}
         self.wav_to_iid = {}
         self.wav_meta = {}
         self.preview_cache = {}     # wav -> (mtime, preview)
         self.hotkey = None
+
+        self.file_list = []         # 待转写的文件（选择后、开始前）
+        self.file_iid = {}          # 路径 -> Treeview iid
+        self.file_paths = []
 
         self._build_ui()
         self._repair_wavs()
@@ -90,7 +109,19 @@ class App:
 
     # ---------- 界面 ----------
     def _build_ui(self):
-        top = tk.Frame(self.root)
+        self.nb = ttk.Notebook(self.root)
+        self.nb.pack(fill="both", expand=True)
+        self.tab_rec = tk.Frame(self.nb)
+        self.tab_file = tk.Frame(self.nb)
+        self.nb.add(self.tab_rec, text="  任务录音  ")
+        self.nb.add(self.tab_file, text="  文件转写  ")
+        self._build_rec_tab()
+        self._build_file_tab()
+        self._update_footer()
+
+    def _build_rec_tab(self):
+        parent = self.tab_rec
+        top = tk.Frame(parent)
         top.pack(fill="x", padx=12, pady=10)
 
         tk.Label(top, text="任务名(可不填)：", font=("Microsoft YaHei UI", 10)
@@ -112,7 +143,7 @@ class App:
                                   fg="#555")
         self.lb_status.pack(side="left", padx=6)
 
-        bar = tk.Frame(self.root)
+        bar = tk.Frame(parent)
         bar.pack(fill="x", padx=12)
         tk.Button(bar, text="查看全文", command=self._view_selected).pack(side="left", padx=2)
         tk.Button(bar, text="改任务名", command=self._rename_selected).pack(side="left", padx=2)
@@ -120,25 +151,66 @@ class App:
         tk.Button(bar, text="刷新", command=self.reload_rows).pack(side="left", padx=2)
         tk.Button(bar, text="打开音频文件夹", command=self._open_folder).pack(side="right", padx=2)
 
-        self.lb_footer = tk.Label(self.root, text="", fg="#666", anchor="w",
+        self.lb_footer = tk.Label(parent, text="", fg="#666", anchor="w",
                                   font=("Microsoft YaHei UI", 9))
         self.lb_footer.pack(side="bottom", fill="x", padx=12, pady=(0, 8))
 
         cols = ("date", "time", "task", "dur", "status", "preview")
-        self.tree = ttk.Treeview(self.root, columns=cols, show="headings", height=22)
+        self.tree = ttk.Treeview(parent, columns=cols, show="headings", height=22)
         for c, text, w, stretch in (
                 ("date", "日期", 92, False), ("time", "时间", 76, False),
                 ("task", "任务名", 170, False), ("dur", "时长", 66, False),
                 ("status", "状态", 120, False), ("preview", "文字预览", 520, True)):
             self.tree.heading(c, text=text)
             self.tree.column(c, width=w, stretch=stretch, anchor="w")
-        vsb = ttk.Scrollbar(self.root, orient="vertical", command=self.tree.yview)
+        vsb = ttk.Scrollbar(parent, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=vsb.set)
         self.tree.pack(side="left", fill="both", expand=True, padx=(12, 0), pady=8)
         vsb.pack(side="right", fill="y", padx=(0, 12), pady=8)
         self.tree.bind("<Double-1>", lambda e: self._view_selected())
 
-        self._update_footer()
+    def _build_file_tab(self):
+        parent = self.tab_file
+        row1 = tk.Frame(parent)
+        row1.pack(fill="x", padx=12, pady=(10, 4))
+        tk.Label(row1, text="输入文件：", font=("Microsoft YaHei UI", 10)).pack(side="left")
+        self.lb_files = tk.Label(row1, text="未选择（可多选）", fg="#555",
+                                 font=("Microsoft YaHei UI", 10))
+        self.lb_files.pack(side="left", padx=6)
+        tk.Button(row1, text="选择文件…", command=self._choose_files).pack(side="left", padx=4)
+        tk.Button(row1, text="清空", command=self._clear_files).pack(side="left", padx=2)
+
+        row2 = tk.Frame(parent)
+        row2.pack(fill="x", padx=12, pady=4)
+        tk.Label(row2, text="输出位置：", font=("Microsoft YaHei UI", 10)).pack(side="left")
+        self.ent_out = tk.Entry(row2, width=66, font=("Microsoft YaHei UI", 10))
+        self.ent_out.pack(side="left", padx=6)
+        self.ent_out.insert(0, cfg.FILE_TEXT_DIR)
+        tk.Button(row2, text="选择文件夹…", command=self._choose_out).pack(side="left", padx=4)
+        tk.Button(row2, text="打开输出文件夹", command=self._open_out_folder).pack(side="left", padx=4)
+
+        row3 = tk.Frame(parent)
+        row3.pack(fill="x", padx=12, pady=(4, 6))
+        self.btn_file_start = tk.Button(
+            row3, text="开始转写", font=("Microsoft YaHei UI", 12, "bold"),
+            bg="#1f8a3b", fg="white", activebackground="#2aa84a",
+            activeforeground="white", width=14, bd=0, command=self._start_file_jobs)
+        self.btn_file_start.pack(side="left")
+        tk.Label(row3, text="  支持 wav/mp3/m4a/flac/ogg（非 wav 需 ffmpeg）· 本地 SenseVoice · 不影响录音",
+                 fg="#666", font=("Microsoft YaHei UI", 9)).pack(side="left")
+
+        cols = ("file", "status", "out")
+        self.tree_file = ttk.Treeview(parent, columns=cols, show="headings", height=20)
+        for c, text, w, stretch in (("file", "文件", 300, True),
+                                    ("status", "状态", 150, False),
+                                    ("out", "输出位置", 520, True)):
+            self.tree_file.heading(c, text=text)
+            self.tree_file.column(c, width=w, stretch=stretch, anchor="w")
+        vsb = ttk.Scrollbar(parent, orient="vertical", command=self.tree_file.yview)
+        self.tree_file.configure(yscrollcommand=vsb.set)
+        self.tree_file.pack(side="left", fill="both", expand=True, padx=(12, 0), pady=8)
+        vsb.pack(side="right", fill="y", padx=(0, 12), pady=8)
+        self.tree_file.bind("<Double-1>", lambda e: self._view_file_selected())
 
     def _update_footer(self):
         if self.hotkey is not None:
@@ -174,7 +246,7 @@ class App:
             pass
         self.root.after(100, self._poll_actions)
 
-    # ---------- 数据 ----------
+    # ---------- 录音数据 ----------
     def _all_wavs(self):
         out = []
         if not os.path.isdir(cfg.AUDIO_DIR):
@@ -259,7 +331,6 @@ class App:
         self.tree.set(iid, "status", st)
         if prev:
             self.tree.set(iid, "preview", prev)
-        # 录音中的行实时刷新时长（当前分段）
         if self.recorder.running and self.recorder.wav_path == wav:
             self.tree.set(iid, "dur", self._fmt_dur(self.recorder.segment_elapsed()))
 
@@ -282,7 +353,7 @@ class App:
         if n:
             self._log("[启动补转] %d 个录音待转写，已入队" % n)
 
-    # ---------- 录音 ----------
+    # ---------- 录音操作 ----------
     def _set_rec_ui(self, recording):
         if recording:
             self.btn_rec.config(text="■ 停止录音 (F9)", bg="#c0392b",
@@ -312,7 +383,7 @@ class App:
         except Exception as e:
             messagebox.showerror("错误", repr(e))
 
-    # ---------- 行操作 ----------
+    # ---------- 录音行操作 ----------
     def _selected_wavs(self):
         out = []
         for iid in self.tree.selection():
@@ -320,6 +391,15 @@ class App:
             if w:
                 out.append(w)
         return out
+
+    def _show_text_window(self, title, body):
+        win = tk.Toplevel(self.root)
+        win.title(title)
+        win.geometry("900x620")
+        box = scrolledtext.ScrolledText(win, wrap="word", font=("Microsoft YaHei UI", 12))
+        box.pack(fill="both", expand=True, padx=8, pady=8)
+        box.insert("1.0", body)
+        box.config(state="disabled")
 
     def _view_selected(self):
         wavs = self._selected_wavs()
@@ -335,19 +415,8 @@ class App:
                     body = f.read() or "（空：本段没有识别到声音）"
             except Exception as e:
                 body = "（读取失败：%r）" % (e,)
-        win = tk.Toplevel(self.root)
-        win.title("全文 — %s %s %s" % (meta.get("date", ""), meta.get("time", ""),
-                                       meta.get("task", "")))
-        win.geometry("900x620")
-        topbar = tk.Frame(win)
-        topbar.pack(fill="x", padx=8, pady=6)
-        tk.Label(topbar, text="时长 %s ｜ %s" % (
-            self._fmt_dur(meta.get("dur", 0)), os.path.basename(wav)),
-            fg="#555").pack(side="left")
-        box = scrolledtext.ScrolledText(win, wrap="word", font=("Microsoft YaHei UI", 12))
-        box.pack(fill="both", expand=True, padx=8, pady=(0, 8))
-        box.insert("1.0", body)
-        box.config(state="disabled")
+        self._show_text_window("全文 — %s %s %s" % (
+            meta.get("date", ""), meta.get("time", ""), meta.get("task", "")), body)
 
     def _rename_selected(self):
         wavs = self._selected_wavs()
@@ -368,8 +437,7 @@ class App:
         if new_task == cur_task:
             return
         date, base = os.path.basename(os.path.dirname(wav)), os.path.splitext(os.path.basename(wav))[0]
-        t = meta.get("time", "")
-        tfile = t.replace(":", "-")
+        tfile = meta.get("time", "").replace(":", "-")
         safe = safe_name(new_task)
         new_base = tfile + ("_" + safe if safe else "")
         if new_base == base:
@@ -408,6 +476,130 @@ class App:
         except Exception:
             pass
 
+    # ---------- 文件转写 ----------
+    def _refresh_file_label(self):
+        n = len(self.file_list)
+        if n == 0:
+            self.lb_files.config(text="未选择（可多选）")
+        elif n == 1:
+            self.lb_files.config(text=os.path.basename(self.file_list[0]))
+        else:
+            self.lb_files.config(text="%d 个文件：%s 等" % (n, os.path.basename(self.file_list[0])))
+
+    def _choose_files(self):
+        files = filedialog.askopenfilenames(
+            title="选择要转文字的音频文件",
+            filetypes=[("音频文件", "*.wav *.mp3 *.m4a *.flac *.ogg *.aac"),
+                       ("所有文件", "*.*")])
+        for f in (files or ()):
+            if f not in self.file_list:
+                self.file_list.append(f)
+        self._refresh_file_label()
+
+    def _clear_files(self):
+        self.file_list = []
+        self._refresh_file_label()
+
+    def _choose_out(self):
+        d = filedialog.askdirectory(
+            title="选择输出文件夹",
+            initialdir=self.ent_out.get().strip() or cfg.FILE_TEXT_DIR)
+        if d:
+            self.ent_out.delete(0, "end")
+            self.ent_out.insert(0, d)
+
+    def _open_out_folder(self):
+        d = self.ent_out.get().strip() or cfg.FILE_TEXT_DIR
+        try:
+            os.makedirs(d, exist_ok=True)
+            os.startfile(d)
+        except Exception:
+            pass
+
+    def _ensure_file_row(self, path):
+        if path in self.file_iid:
+            return self.file_iid[path]
+        iid = "f%d" % len(self.file_iid)
+        self.file_iid[path] = iid
+        self.file_paths.append(path)
+        self.tree_file.insert("", "end", iid=iid,
+                              values=(os.path.basename(path), "排队中", ""))
+        return iid
+
+    def _start_file_jobs(self):
+        if not self.file_list:
+            messagebox.showinfo("提示", "先点「选择文件…」选音频文件")
+            return
+        out_dir = self.ent_out.get().strip() or cfg.FILE_TEXT_DIR
+        try:
+            os.makedirs(out_dir, exist_ok=True)
+        except Exception as e:
+            messagebox.showerror("输出目录不可用", repr(e))
+            return
+        n = 0
+        for f in self.file_list:
+            if not os.path.exists(f):
+                self._log("[文件转写] 跳过不存在的文件: %s" % f)
+                continue
+            self._ensure_file_row(f)
+            if self.file_mgr.enqueue(f, out_dir):
+                n += 1
+        self._log("[文件转写] %d 个文件入队 → %s" % (n, out_dir))
+        self.file_list = []
+        self._refresh_file_label()
+
+    def _view_file_selected(self):
+        sel = self.tree_file.selection()
+        if not sel:
+            return
+        iid = sel[0]
+        path = next((p for p, i in self.file_iid.items() if i == iid), None)
+        if not path:
+            return
+        res = self.file_mgr.result_of(path)
+        out = res.get("out", "")
+        if out and os.path.exists(out):
+            try:
+                with open(out, encoding="utf-8", errors="replace") as f:
+                    body = f.read()
+            except Exception as e:
+                body = "（读取失败：%r）" % (e,)
+            self._show_text_window("文件转写 — %s" % os.path.basename(out),
+                                   body or "（空：没有识别到人声）")
+        elif res.get("error"):
+            messagebox.showinfo("失败原因", res["error"])
+
+    def _tick_files(self):
+        for path in list(self.file_iid.keys()):
+            iid = self.file_iid[path]
+            if not self.tree_file.exists(iid):
+                continue
+            st = self.file_mgr.state_of(path)
+            res = self.file_mgr.result_of(path)
+            if st == "transcribing":
+                p = self.file_mgr.progress()
+                if p and p.get("src") == path and p.get("total"):
+                    pct = int(100 * p["done"] / max(1, p["total"]))
+                    cur = "转写中 %d%%" % pct
+                else:
+                    cur = "转写中…"
+            elif st == "queued":
+                cur = "排队中"
+            elif st == "done":
+                cur = "✓ 已转写"
+            elif st == "empty":
+                cur = "○ 无声音"
+            elif st == "failed":
+                err = (res.get("error") or "未知错误").replace("\n", " ")
+                cur = "⚠ " + err[:40]
+            else:
+                cur = ""
+            if self.tree_file.set(iid, "status") != cur:
+                self.tree_file.set(iid, "status", cur)
+            out = res.get("out", "")
+            if out and self.tree_file.set(iid, "out") != out:
+                self.tree_file.set(iid, "out", out)
+
     # ---------- 定时刷新 ----------
     def _tick(self):
         try:
@@ -428,6 +620,7 @@ class App:
                     self.lb_status.config(text="就绪 — 按 F9 开始录音")
             for wav in list(self.wav_to_iid.keys()):
                 self._update_row(wav)
+            self._tick_files()
         except Exception as e:
             self._log("[tick异常] %r" % (e,))
         self.root.after(500, self._tick)
