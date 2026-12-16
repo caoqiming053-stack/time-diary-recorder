@@ -70,7 +70,7 @@ class HotkeyListener(threading.Thread):
 class App:
     def __init__(self):
         self.root = tk.Tk()
-        self.root.title("时间日记录音机 3.2 — 任务录音 + 文件转写 + 本地转文字")
+        self.root.title("时间日记录音机 3.3 — 任务录音 + 文件转写 + 本地转文字")
         self.root.geometry("1180x780")
         self.root.minsize(980, 600)
 

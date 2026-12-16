@@ -6,10 +6,12 @@ __pycache__/
 *.pyo
 local_config.py
 
-# 本人录音与文字（隐私）
+# 本人录音与文字（隐私）与便携运行时/模型/工具（大文件，不进仓库）
 data/
 models/
 exports/
+runtime/
+tools/
 
 # 临时产物
 *.log

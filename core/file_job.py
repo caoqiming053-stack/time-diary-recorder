@@ -22,15 +22,17 @@ import config as cfg
 
 
 def _find_ffmpeg():
+    """找 ffmpeg：环境变量/本机配置 → 项目 tools\\ffmpeg.exe（便携版自带）→ PATH。"""
     cands = []
     if getattr(cfg, "FFMPEG_BIN", ""):
         cands.append(cfg.FFMPEG_BIN)
+    base = getattr(cfg, "BASE_DIR", "")
+    if base:
+        cands.append(os.path.join(base, "tools", "ffmpeg.exe"))
+        cands.append(os.path.join(base, "ffmpeg.exe"))
     w = shutil.which("ffmpeg")
     if w:
         cands.append(w)
-    base = getattr(cfg, "BASE_DIR", "")
-    if base:
-        cands.append(os.path.join(base, "ffmpeg.exe"))
     for c in cands:
         if c and os.path.exists(c):
             return c
