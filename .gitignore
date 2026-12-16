@@ -1,0 +1,21 @@
+# 本地环境与私有数据，绝不进仓库
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# 本人录音与文字（隐私）
+data/
+models/
+exports/
+
+# 临时产物
+*.log
+*.part.jsonl
+*.err.txt
+*.tmp
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
